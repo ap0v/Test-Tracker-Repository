@@ -1,6 +1,7 @@
 package com.example.testtracker.TestCase;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 import jakarta.validation.Valid;
@@ -51,6 +52,14 @@ public class TestCaseController {
         return testCaseService.findById(id, principal.getAccountId())
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
+    }
+
+    // Ids of the folders the test case is directly in; empty when it is in none
+    @GetMapping("/{id}/folders")
+    public List<UUID> getFolderIds(
+            @PathVariable("id") UUID id,
+            @AuthenticationPrincipal AccountLoginPrincipal principal) {
+        return testCaseService.findFolderIds(id, principal.getAccountId());
     }
 
     // Replaces the test case's fields and its full folder list

@@ -14,6 +14,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -24,6 +26,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,6 +41,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -297,6 +301,242 @@ class TestCaseControllerTest {
         mockMvc.perform(get("/api/testcases"))
                 .andExpect(status().isUnauthorized());
         verifyNoInteractions(repository);
+    }
+
+    private TestCase existingTestCase() {
+        TestCase existing = testCase(testCaseId, accountId);
+        existing.setCreatedByLoginId(loginId);
+        existing.setDescription("Old description");
+        existing.setPreconditions("Old preconditions");
+        existing.setExpectedResults("Old results");
+        existing.setPriority(TestCasePriority.HIGH);
+        existing.setStatus(TestCaseStatus.READY);
+        existing.setTags(new String[] {"old"});
+        when(repository.findByIdAndAccountId(testCaseId, accountId)).thenReturn(Optional.of(existing));
+        return existing;
+    }
+
+    private FolderTestCase linkTo(UUID folderId) {
+        return new FolderTestCase(folderId, testCaseId, accountId);
+    }
+
+    private static List<UUID> folderIdsOf(List<FolderTestCase> links) {
+        return links.stream().map(link -> link.getId().folderId()).toList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<FolderTestCase> addedLinks() {
+        ArgumentCaptor<List<FolderTestCase>> links = ArgumentCaptor.forClass(List.class);
+        verify(folderTestCaseRepository).saveAll(links.capture());
+        return links.getValue();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<FolderTestCase> removedLinks() {
+        ArgumentCaptor<List<FolderTestCase>> links = ArgumentCaptor.forClass(List.class);
+        verify(folderTestCaseRepository).deleteAll(links.capture());
+        return links.getValue();
+    }
+
+    private ResultActions performUpdate(String body) throws Exception {
+        return mockMvc.perform(put("/api/testcases/" + testCaseId)
+                .with(user(principal()))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body));
+    }
+
+    @Test
+    void updateReplacesFieldsButIgnoresClientSuppliedIds() throws Exception {
+        existingTestCase();
+
+        performUpdate("""
+                {
+                  "title": "New title",
+                  "description": "New description",
+                  "preconditions": "New preconditions",
+                  "expectedResults": "New results",
+                  "priority": "LOW",
+                  "status": "ARCHIVED",
+                  "tags": ["smoke", "login"],
+                  "folderIds": [],
+                  "id": "%s",
+                  "accountId": "%s",
+                  "createdByLoginId": "%s"
+                }
+                """.formatted(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(testCaseId.toString()))
+                .andExpect(jsonPath("$.accountId").value(accountId.toString()))
+                .andExpect(jsonPath("$.createdByLoginId").value(loginId.toString()))
+                .andExpect(jsonPath("$.title").value("New title"))
+                .andExpect(jsonPath("$.description").value("New description"))
+                .andExpect(jsonPath("$.preconditions").value("New preconditions"))
+                .andExpect(jsonPath("$.expectedResults").value("New results"))
+                .andExpect(jsonPath("$.priority").value("LOW"))
+                .andExpect(jsonPath("$.status").value("ARCHIVED"))
+                .andExpect(jsonPath("$.tags.length()").value(2))
+                .andExpect(jsonPath("$.tags[0]").value("smoke"))
+                .andExpect(jsonPath("$.tags[1]").value("login"));
+    }
+
+    @Test
+    void updateClearsOmittedFieldsButKeepsPriorityAndStatus() throws Exception {
+        existingTestCase();
+
+        performUpdate("{\"title\": \"New title\", \"folderIds\": []}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.description").isEmpty())
+                .andExpect(jsonPath("$.preconditions").isEmpty())
+                .andExpect(jsonPath("$.expectedResults").isEmpty())
+                .andExpect(jsonPath("$.tags").isEmpty())
+                .andExpect(jsonPath("$.priority").value("HIGH"))
+                .andExpect(jsonPath("$.status").value("READY"));
+    }
+
+    @Test
+    void updateOnlyTouchesTheFolderLinksThatChanged() throws Exception {
+        existingTestCase();
+        UUID keptFolderId = UUID.randomUUID();
+        UUID removedFolderId = UUID.randomUUID();
+        UUID addedFolderId = UUID.randomUUID();
+        when(folderTestCaseRepository.findByIdTestCaseIdAndAccountId(testCaseId, accountId))
+                .thenReturn(List.of(linkTo(keptFolderId), linkTo(removedFolderId)));
+        when(folderRepository.countByAccountIdAndIdIn(accountId, Set.of(keptFolderId, addedFolderId)))
+                .thenReturn(2L);
+
+        // The added folder is listed twice, but must only be linked once
+        performUpdate("""
+                {"title": "New title", "folderIds": ["%s", "%s", "%s"]}
+                """.formatted(keptFolderId, addedFolderId, addedFolderId))
+                .andExpect(status().isOk());
+
+        List<FolderTestCase> added = addedLinks();
+        assertEquals(1, added.size());
+        assertEquals(new FolderTestCaseId(addedFolderId, testCaseId), added.get(0).getId());
+        assertEquals(accountId, added.get(0).getAccountId());
+        assertEquals(List.of(removedFolderId), folderIdsOf(removedLinks()));
+    }
+
+    @Test
+    void updateWithEmptyFolderListTakesTestCaseOutOfEveryFolder() throws Exception {
+        existingTestCase();
+        UUID firstFolderId = UUID.randomUUID();
+        UUID secondFolderId = UUID.randomUUID();
+        when(folderTestCaseRepository.findByIdTestCaseIdAndAccountId(testCaseId, accountId))
+                .thenReturn(List.of(linkTo(firstFolderId), linkTo(secondFolderId)));
+
+        performUpdate("{\"title\": \"New title\", \"folderIds\": []}")
+                .andExpect(status().isOk());
+
+        assertEquals(List.of(firstFolderId, secondFolderId), folderIdsOf(removedLinks()));
+        assertTrue(addedLinks().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"title\": \" \", \"folderIds\": []}",
+            "{\"folderIds\": []}",
+            "{\"title\": \"Test case\"}",
+            "{\"title\": \"Test case\", \"folderIds\": null}",
+            "{\"title\": \"Test case\", \"folderIds\": [null]}",
+            "{\"title\": \"Test case\", \"folderIds\": [], \"tags\": [\"test\", \"\"]}"
+    })
+    void updateRejectsInvalidRequestBeforeLoadingTestCase(String body) throws Exception {
+        performUpdate(body).andExpect(status().isBadRequest());
+        verifyNoInteractions(repository, folderRepository, folderTestCaseRepository);
+    }
+
+    @Test
+    void updatingAnotherAccountsTestCaseReturnsNotFoundAndChangesNothing() throws Exception {
+        // The test case exists, but it belongs to a different account
+        TestCase otherAccountsTestCase = testCase(testCaseId, UUID.randomUUID());
+        when(repository.findById(testCaseId)).thenReturn(Optional.of(otherAccountsTestCase));
+
+        performUpdate("{\"title\": \"New title\", \"folderIds\": []}")
+                .andExpect(status().isNotFound());
+        assertEquals("Test case", otherAccountsTestCase.getTitle());
+        verify(repository, never()).save(any());
+        verifyNoInteractions(folderTestCaseRepository);
+    }
+
+    @Test
+    void updateWithAnotherAccountsFolderReturnsNotFoundAndChangesNothing() throws Exception {
+        TestCase existing = existingTestCase();
+        UUID ownFolderId = UUID.randomUUID();
+        UUID otherAccountsFolderId = UUID.randomUUID();
+        // Only one of the two folders belongs to the signed-in account
+        when(folderRepository.countByAccountIdAndIdIn(accountId, Set.of(ownFolderId, otherAccountsFolderId)))
+                .thenReturn(1L);
+
+        performUpdate("""
+                {"title": "New title", "folderIds": ["%s", "%s"]}
+                """.formatted(ownFolderId, otherAccountsFolderId))
+                .andExpect(status().isNotFound());
+        assertEquals("Test case", existing.getTitle());
+        verify(repository, never()).save(any());
+        verifyNoInteractions(folderTestCaseRepository);
+    }
+
+    @Test
+    void updateStillRequiresCsrfToken() throws Exception {
+        mockMvc.perform(put("/api/testcases/" + testCaseId)
+                        .with(user(principal()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\": \"New title\", \"folderIds\": []}"))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void updateStillRequiresAuthentication() throws Exception {
+        mockMvc.perform(put("/api/testcases/" + testCaseId)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\": \"New title\", \"folderIds\": []}"))
+                .andExpect(status().isUnauthorized());
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void fetchingFolderIdsReturnsEveryFolderTheTestCaseIsIn() throws Exception {
+        UUID firstFolderId = UUID.randomUUID();
+        UUID secondFolderId = UUID.randomUUID();
+        when(repository.existsByIdAndAccountId(testCaseId, accountId)).thenReturn(true);
+        when(folderTestCaseRepository.findByIdTestCaseIdAndAccountId(testCaseId, accountId))
+                .thenReturn(List.of(linkTo(firstFolderId), linkTo(secondFolderId)));
+
+        mockMvc.perform(get("/api/testcases/" + testCaseId + "/folders").with(user(principal())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0]").value(firstFolderId.toString()))
+                .andExpect(jsonPath("$[1]").value(secondFolderId.toString()));
+    }
+
+    @Test
+    void fetchingFolderIdsOfUnfiledTestCaseReturnsEmptyList() throws Exception {
+        when(repository.existsByIdAndAccountId(testCaseId, accountId)).thenReturn(true);
+
+        mockMvc.perform(get("/api/testcases/" + testCaseId + "/folders").with(user(principal())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
+    void fetchingFolderIdsOfAnotherAccountsTestCaseReturnsNotFound() throws Exception {
+        // The test case exists, but it belongs to a different account
+        when(repository.existsById(testCaseId)).thenReturn(true);
+
+        mockMvc.perform(get("/api/testcases/" + testCaseId + "/folders").with(user(principal())))
+                .andExpect(status().isNotFound());
+        verifyNoInteractions(folderTestCaseRepository);
+    }
+
+    @Test
+    void fetchingFolderIdsStillRequiresAuthentication() throws Exception {
+        mockMvc.perform(get("/api/testcases/" + testCaseId + "/folders"))
+                .andExpect(status().isUnauthorized());
+        verifyNoInteractions(repository, folderTestCaseRepository);
     }
 
     @Test

@@ -148,6 +148,16 @@ public class TestCaseService {
         return repository.findByIdAndAccountId(id, accountId);
     }
 
+    public List<UUID> findFolderIds(UUID id, UUID accountId) {
+        // Without this check, a missing test case would look like one that is in no folders
+        if (!existsForAccount(id, accountId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Test case not found");
+        }
+        return folderTestCaseRepository.findByIdTestCaseIdAndAccountId(id, accountId).stream()
+                .map(link -> link.getId().folderId())
+                .toList();
+    }
+
     public boolean existsForAccount(UUID id, UUID accountId) {
         return repository.existsByIdAndAccountId(id, accountId);
     }
