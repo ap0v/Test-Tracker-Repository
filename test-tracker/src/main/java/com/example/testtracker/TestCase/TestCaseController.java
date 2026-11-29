@@ -53,6 +53,15 @@ public class TestCaseController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
+    // Replaces the test case's fields and its full folder list
+    @PutMapping("/{id}")
+    public TestCase updateTestCase(
+            @PathVariable("id") UUID id,
+            @Valid @RequestBody UpdateTestCaseRequest request,
+            @AuthenticationPrincipal AccountLoginPrincipal principal) {
+        return testCaseService.updateTestCase(id, request, principal.getAccountId());
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteTestCase(
         @PathVariable("id") UUID id, 
