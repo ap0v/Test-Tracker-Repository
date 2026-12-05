@@ -15,7 +15,12 @@ const priorityLabels: Record<TestCase['priority'], string> = {
   CRITICAL: 'Critical',
 }
 
-function TestCaseTable({ folderId } : Readonly<{ folderId: string | null }>) {
+interface TestCaseTableProps {
+  folderId: string | null
+  onEdit: (testCase: TestCase) => void
+}
+
+function TestCaseTable({ folderId, onEdit }: Readonly<TestCaseTableProps>) {
   const [testCases, setTestCases] = useState<TestCase[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -125,6 +130,17 @@ function TestCaseTable({ folderId } : Readonly<{ folderId: string | null }>) {
                   </div>
                 </td>
                 <td className="test-case-actions">
+                  <button
+                    className="test-case-edit"
+                    type="button"
+                    aria-label={`Edit ${testCase.title}`}
+                    title="Edit test case"
+                    onClick={() => onEdit(testCase)}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4" />
+                    </svg>
+                  </button>
                   <button
                     className="test-case-delete"
                     type="button"

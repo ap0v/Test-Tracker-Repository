@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SubmitEvent } from 'react'
 import { getFolders } from '../api/folder'
-import { createTestCase } from '../api/testCase'
+import { createTestCase, getTestCaseFolderIds, updateTestCase } from '../api/testCase'
 import type { Folder } from '../types/folder'
-import type { CreateTestCaseRequest, TestCase } from '../types/testCase'
-
+import type { TestCase, UpdateTestCaseRequest } from '../types/testCase'
 interface FolderOption {
   id: string
   label: string
@@ -26,27 +25,35 @@ function toFolderOptions(folders: Folder[]): FolderOption[] {
 interface TestCaseFormProps {
   // The folder selected in the sidebar when the form opened; it starts out checked. null means none
   folderId: string | null
-  onCreated: () => void
+  // The test case to edit; leave it out to create a new one
+  testCase?: TestCase
+  onSaved: () => void
   onClose: () => void
 }
 
-function TestCaseForm({ folderId: initialFolderId, onCreated, onClose }: Readonly<TestCaseFormProps>) {
-  const [title, setTitle] = useState<TestCase['title']>('')
-  const [description, setDescription] = useState<TestCase['description']>(null)
-  const [preconditions, setPreconditions] = useState<TestCase['preconditions']>(null)
-  const [expectedResults, setExpectedResults] = useState<TestCase['expectedResults']>(null)
-  const [priority, setPriority] = useState<TestCase['priority']>('MEDIUM')
-  const [status, setStatus] = useState<TestCase['status']>('DRAFT')
-  const [tags, setTags] = useState('')
+function TestCaseForm({ folderId: initialFolderId, testCase, onSaved, onClose }: Readonly<TestCaseFormProps>) {
+  const isEditing = testCase !== undefined
+  const testCaseId = testCase?.id
+  // When editing, every field starts from the test case's current values
+  const [title, setTitle] = useState<TestCase['title']>(testCase?.title ?? '')
+  const [description, setDescription] = useState<TestCase['description']>(testCase?.description ?? null)
+  const [preconditions, setPreconditions] = useState<TestCase['preconditions']>(testCase?.preconditions ?? null)
+  const [expectedResults, setExpectedResults] = useState<TestCase['expectedResults']>(testCase?.expectedResults ?? null)
+  const [priority, setPriority] = useState<TestCase['priority']>(testCase?.priority ?? 'MEDIUM')
+  const [status, setStatus] = useState<TestCase['status']>(testCase?.status ?? 'DRAFT')
+  const [tags, setTags] = useState(testCase?.tags.join(', ') ?? '')
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [folderIds, setFolderIds] = useState<string[]>(initialFolderId ? [initialFolderId] : [])
+  // When editing, this is filled in once the test case's folders have loaded
+  const [folderIds, setFolderIds] = useState<string[]>(!isEditing && initialFolderId ? [initialFolderId] : [])
   // null until the folders have loaded
   const [folders, setFolders] = useState<FolderOption[] | null>(null)
   const [foldersError, setFoldersError] = useState<string | null>(null)
   const titleInputRef = useRef<HTMLInputElement>(null)
+  // The folder list is replaced on save, so saving before it is known would take the test case out of every folder
+  const canSave = !isEditing || folders !== null
 
-  // The form only appears after "Add test case" is clicked, so move focus to it to start typing
+  // The form only appears after "Add test case" or an edit button is clicked, so move focus to it to start typing
   useEffect(() => {
     titleInputRef.current?.focus()
   }, [])
@@ -55,12 +62,16 @@ function TestCaseForm({ folderId: initialFolderId, onCreated, onClose }: Readonl
     let active = true
     const fetchFolders = async () => {
       try {
-        const data = await getFolders()
+        const [data, savedFolderIds] = await Promise.all([
+          getFolders(),
+          testCaseId ? getTestCaseFolderIds(testCaseId) : Promise.resolve(null),
+        ])
         if (!active) return
-        setFolders(toFolderOptions(data))
-        // Drop a preselected folder that no longer exists, since it can't be shown or unchecked
+        // When editing, start from the folders the test case is in; otherwise keep the sidebar's folder.
+        // Drop any folder that no longer exists, since it can't be shown or unchecked
         const existingIds = new Set(data.map(folder => folder.id))
-        setFolderIds(current => current.filter(id => existingIds.has(id)))
+        setFolderIds(current => (savedFolderIds ?? current).filter(id => existingIds.has(id)))
+        setFolders(toFolderOptions(data))
       }
       catch (error) {
         if (!active) return
@@ -72,17 +83,17 @@ function TestCaseForm({ folderId: initialFolderId, onCreated, onClose }: Readonl
 
     void fetchFolders()
     return () => { active = false }
-  }, [])
+  }, [testCaseId])
 
   function toggleFolder(id: string, checked: boolean) {
     setFolderIds(current => checked ? [...current, id] : current.filter(folderId => folderId !== id))
   }
 
-  async function handleAddTestCase(event: SubmitEvent<HTMLFormElement>) {
+  async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (isSubmitting) return
+    if (isSubmitting || !canSave) return
 
-    const newTestCase: CreateTestCaseRequest = {
+    const request: UpdateTestCaseRequest = {
       title,
       description,
       preconditions,
@@ -97,32 +108,44 @@ function TestCaseForm({ folderId: initialFolderId, onCreated, onClose }: Readonl
     setIsSubmitting(true)
 
     try {
-      await createTestCase(newTestCase)
+      if (testCaseId) {
+        await updateTestCase(testCaseId, request)
+      } else {
+        await createTestCase(request)
+      }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to create the test case. Please try again.'
-      )
+      const fallback = isEditing
+        ? 'Unable to save the changes. Please try again.'
+        : 'Unable to create the test case. Please try again.'
+      setError(err instanceof Error ? err.message : fallback)
       return
     } finally {
       setIsSubmitting(false)
     }
 
-    onCreated()
+    onSaved()
   }
 
   let folderMessage: string | null = null
   if (folders === null && !foldersError) folderMessage = 'Loading folders…'
   else if (folders?.length === 0) folderMessage = 'No folders yet.'
 
+  let submitLabel = isEditing ? 'Save changes' : 'Create test case'
+  if (isSubmitting) submitLabel = isEditing ? 'Saving…' : 'Creating test case…'
+  // The page's "Add test case" button points at "new-test-case"
+  const sectionId = isEditing ? 'edit-test-case' : 'new-test-case'
+
   return (
-    <section className="test-case-form" id="new-test-case" aria-labelledby="new-test-case-heading">
+    <section className="test-case-form" id={sectionId} aria-labelledby={`${sectionId}-heading`}>
       <header className="section-heading">
-        <h2 id="new-test-case-heading">New test case</h2>
-        <p>Describe what to test and what a successful result looks like.</p>
+        <h2 id={`${sectionId}-heading`}>{isEditing ? 'Edit test case' : 'New test case'}</h2>
+        <p>
+          {isEditing
+            ? 'Update the details, status, or folders of this test case.'
+            : 'Describe what to test and what a successful result looks like.'}
+        </p>
       </header>
-      <form onSubmit={handleAddTestCase} aria-busy={isSubmitting}>
+      <form onSubmit={handleSubmit} aria-busy={isSubmitting}>
         <fieldset className="form-grid" disabled={isSubmitting}>
           <legend className="visually-hidden">Test case details</legend>
           <div className="form-field form-field--full">
@@ -215,7 +238,12 @@ function TestCaseForm({ folderId: initialFolderId, onCreated, onClose }: Readonl
             <legend className="form-field-label">Folders</legend>
             <div className="folder-picker" data-testid="folder-picker">
               {folderMessage && <p className="field-hint">{folderMessage}</p>}
-              {foldersError && <p className="field-hint">{foldersError}</p>}
+              {foldersError && (
+                <p className="field-hint">
+                  {foldersError}
+                  {isEditing && ' Changes can\'t be saved until the folders load, so close the form and try again.'}
+                </p>
+              )}
               {folders?.map(folder => (
                 <label className="folder-picker-option" key={folder.id}>
                   <input
@@ -246,10 +274,10 @@ function TestCaseForm({ folderId: initialFolderId, onCreated, onClose }: Readonl
           <button
             className="button button--primary"
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || !canSave}
             data-testid="submit-button"
           >
-            {isSubmitting ? 'Creating test case…' : 'Create test case'}
+            {submitLabel}
           </button>
         </div>
       </form>

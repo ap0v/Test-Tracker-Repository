@@ -3,13 +3,16 @@ import TestCaseTable from '../components/TestCaseTable'
 import TestCaseForm from '../components/TestCaseForm'
 import FolderTree from '../components/FolderTree'
 import { logout } from '../api/auth'
+import type { TestCase } from '../types/testCase'
 
 interface TestCasePageProps {
   onLogout: () => void
 }
 
 function TestCasePage({ onLogout }: Readonly<TestCasePageProps>) {
-  const [addTestCase, setAddTestCase] = useState(false)
+  // null while the form is closed; testCase is set when editing and left out when adding
+  const [form, setForm] = useState<{ testCase?: TestCase } | null>(null)
+  const isAdding = form !== null && form.testCase === undefined
   const [listVersion, setListVersion] = useState(0)
   const [signOutError, setSignOutError] = useState<string | null>(null)
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null)
@@ -47,9 +50,9 @@ function TestCasePage({ onLogout }: Readonly<TestCasePageProps>) {
           <button
             className="button button--primary"
             type="button"
-            onClick={() => setAddTestCase(true)}
-            aria-expanded={addTestCase}
-            aria-controls={addTestCase ? 'new-test-case' : undefined}
+            onClick={() => setForm({})}
+            aria-expanded={isAdding}
+            aria-controls={isAdding ? 'new-test-case' : undefined}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
@@ -58,14 +61,17 @@ function TestCasePage({ onLogout }: Readonly<TestCasePageProps>) {
           </button>
         </header>
 
-        {addTestCase && (
+        {form && (
           <TestCaseForm
+            // A new key resets the form when switching between adding and editing, or to another test case
+            key={form.testCase?.id ?? 'new'}
             folderId={selectedFolderId}
-            onCreated={() => {
-              setAddTestCase(false)
+            testCase={form.testCase}
+            onSaved={() => {
+              setForm(null)
               setListVersion(version => version + 1)
             }}
-            onClose={() => setAddTestCase(false)}
+            onClose={() => setForm(null)}
           />
         )}
 
@@ -79,7 +85,11 @@ function TestCasePage({ onLogout }: Readonly<TestCasePageProps>) {
               <h2 id="test-case-list-heading">All test cases</h2>
               <p>Review the details, status, and priority of your test cases.</p>
             </div>
-            <TestCaseTable key={`${listVersion}-${selectedFolderId}`} folderId={selectedFolderId} />
+            <TestCaseTable
+              key={`${listVersion}-${selectedFolderId}`}
+              folderId={selectedFolderId}
+              onEdit={testCase => setForm({ testCase })}
+            />
           </section>
         </div>
         <section className="test-case-page-footer">

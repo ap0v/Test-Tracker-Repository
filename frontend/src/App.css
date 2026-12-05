@@ -495,14 +495,16 @@ fieldset:disabled .form-field :is(input, select, textarea) {
   overflow-wrap: anywhere;
 }
 
-/* Shrinks to fit the button so the other columns keep their space */
+/* Shrinks to fit the buttons so the other columns keep their space; nowrap keeps them on one line */
 .test-case-table .test-case-actions {
   width: 1%;
   padding-left: 0;
   text-align: right;
+  white-space: nowrap;
 }
 
-/* 28px tall so it lines up with the status and priority badges */
+/* 28px tall so they line up with the status and priority badges */
+.test-case-edit,
 .test-case-delete {
   display: inline-grid;
   width: 28px;
@@ -512,11 +514,11 @@ fieldset:disabled .form-field :is(input, select, textarea) {
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: #a52727;
   cursor: pointer;
   transition: background-color 150ms ease, border-color 150ms ease;
 }
 
+.test-case-edit svg,
 .test-case-delete svg {
   width: 16px;
   height: 16px;
@@ -524,6 +526,27 @@ fieldset:disabled .form-field :is(input, select, textarea) {
   stroke: currentColor;
   stroke-width: 2;
   stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.test-case-edit {
+  margin-right: 4px;
+  color: var(--color-muted);
+}
+
+.test-case-edit:hover {
+  border-color: var(--color-border);
+  background: var(--color-subtle);
+  color: var(--color-text);
+}
+
+.test-case-edit:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.test-case-delete {
+  color: #a52727;
 }
 
 .test-case-delete:hover {
@@ -645,6 +668,7 @@ fieldset:disabled .form-field :is(input, select, textarea) {
   .form-field :is(input, select, textarea),
   .folder-tree-item,
   .folder-tree-add,
+  .test-case-edit,
   .test-case-delete {
     transition: none;
   }
